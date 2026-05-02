@@ -1,0 +1,6 @@
+{
+  "intent": "ask_founder",
+  "target_startup": "MediPulse",
+  "task": "Please confirm partnership update",
+  "requires_whatsapp": true
+}

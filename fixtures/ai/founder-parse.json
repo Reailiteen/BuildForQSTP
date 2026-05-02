@@ -1,0 +1,10 @@
+{
+  "intent": "approve_public_participation",
+  "startup_name": "MediPulse",
+  "requested_channels": ["linkedin"],
+  "desired_date": null,
+  "source_link": null,
+  "notes": "Approved for posting",
+  "needs_follow_up": false,
+  "follow_up_question": null
+}

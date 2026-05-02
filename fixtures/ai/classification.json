@@ -1,0 +1,9 @@
+{
+  "is_relevant": true,
+  "milestone_type": "partnership",
+  "confidence": 0.86,
+  "summary": "The startup announced a strategic partnership.",
+  "evidence": ["Partnership language present"],
+  "importance_score_suggestion": 84,
+  "recommended_action": "Verify partner name with founder"
+}
