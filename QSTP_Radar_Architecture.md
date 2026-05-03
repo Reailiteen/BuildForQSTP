@@ -1303,7 +1303,7 @@ Fix:
 
 ### Phase 1: Core Product
 
-1. Create Supabase schema.
+1. Create Supabase schema and run migrations.
 2. Seed startups and portfolio updates.
 3. Build dashboard.
 4. Build review card list/detail.

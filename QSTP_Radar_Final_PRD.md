@@ -1683,7 +1683,7 @@ This proves the core product.
 
 ### Hour 1 — Data and Dashboard
 
-- Create project UI.
+- Create project UI and layout.
 - Seed startup data.
 - Add Excel import mock.
 - Build dashboard cards.
