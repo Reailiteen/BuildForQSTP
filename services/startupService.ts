@@ -139,3 +139,19 @@ export async function updateStartup(
 
   return data;
 }
+
+export async function deleteStartups(
+  ids: string[],
+  client: ServiceClient = supabaseService(),
+): Promise<void> {
+  if (ids.length === 0) return;
+
+  const { error } = await client
+    .from("startups")
+    .delete()
+    .in("id", ids);
+
+  if (error) {
+    throw new Error(`Failed deleting startups: ${error.message}`);
+  }
+}

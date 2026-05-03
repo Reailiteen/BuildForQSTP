@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 
-import { getExtractionAdapter } from "@/adapters/extraction";
 import { getAIAdapter } from "@/adapters/ai";
-import type { Tables } from "@/lib/database.types";
-import { serverEnv } from "@/lib/env";
+import { getExtractionAdapter } from "@/adapters/extraction";
+import type { Tables, TablesInsert, TablesUpdate } from "@/lib/database.types";
 import { normalizeAndHash } from "@/lib/hash";
 import { computeImportanceScore } from "@/lib/scoring";
 import { supabaseService } from "@/lib/supabase";
@@ -48,14 +47,16 @@ const SUGGESTED_ACTION_BY_TYPE: Record<MilestoneType, string> = {
 type ScanJobStatus = Tables<"scan_jobs"> & {
   counts: Record<"processed" | "skipped" | "failed" | "pending", number>;
   total: number;
+  items: Array<{ id: string; status: string; result_summary: string | null }>;
 };
+
+type RpcBundleArgs = Record<string, unknown>;
 
 function arraysEqual(left: string[], right: string[]) {
   if (left.length !== right.length) return false;
 
   const sortedLeft = [...left].sort();
   const sortedRight = [...right].sort();
-
   return sortedLeft.every((value, index) => value === sortedRight[index]);
 }
 
@@ -73,10 +74,17 @@ function getStageRelevance(stage: string | null) {
 
 function toReviewCardTitle(startupNames: string[], milestoneType: string) {
   const subject = startupNames.length > 1 ? startupNames.join(" + ") : startupNames[0] ?? "Startup";
-  return `${subject} — ${milestoneType.replaceAll("_", " ")}`;
+  return `${subject} - ${milestoneType.replaceAll("_", " ")}`;
 }
 
-type RpcBundleArgs = Record<string, unknown>;
+function isResourceDue(resource: Tables<"resources">) {
+  if (resource.scan_frequency !== "weekly") return true;
+  if (!resource.last_checked_at) return true;
+
+  const weeklyMs = 7 * 24 * 60 * 60 * 1000;
+  const dueAt = new Date(resource.last_checked_at).getTime() + weeklyMs;
+  return dueAt <= Date.now();
+}
 
 async function callScanBundleRpc(client: ServiceClient, args: RpcBundleArgs) {
   const rpc = client.rpc.bind(client) as unknown as (
@@ -87,24 +95,68 @@ async function callScanBundleRpc(client: ServiceClient, args: RpcBundleArgs) {
   return rpc("create_scan_outcome_bundle", args);
 }
 
-async function recordFailedItem(
+async function appendScanJobItem(
+  client: ServiceClient,
+  scanJobId: string,
+  params: {
+    resourceId: string | null;
+    status: "processed" | "skipped" | "failed" | "pending";
+    summary: string;
+    error?: string | null;
+  },
+) {
+  const { error } = await client.from("scan_job_items").insert({
+    id: randomUUID(),
+    scan_job_id: scanJobId,
+    resource_id: params.resourceId,
+    status: params.status,
+    result_summary: params.summary,
+    error_message: params.error ?? null,
+  });
+
+  if (error) {
+    console.error("Failed to append scan job item", error);
+  }
+}
+
+async function setScanJobStatus(
+  client: ServiceClient,
+  scanJobId: string,
+  status: "in_progress" | "completed" | "failed",
+  errorMessage?: string | null,
+) {
+  const payload: TablesUpdate<"scan_jobs"> = {
+    status,
+    error_message: errorMessage ?? null,
+  };
+
+  if (status === "in_progress") {
+    payload.started_at = new Date().toISOString();
+    payload.completed_at = null;
+  }
+
+  if (status === "completed" || status === "failed") {
+    payload.completed_at = new Date().toISOString();
+  }
+
+  const { error } = await client.from("scan_jobs").update(payload).eq("id", scanJobId);
+  if (error) {
+    throw new Error(`Failed to update scan job status: ${error.message}`);
+  }
+}
+
+async function recordFailedSignalItem(
   client: ServiceClient,
   scanJobId: string,
   signal: Tables<"signals">,
   error: unknown,
 ) {
-  const { error: insertError } = await client.from("scan_job_items").insert({
-    id: randomUUID(),
-    scan_job_id: scanJobId,
-    resource_id: signal.resource_ids[0] ?? null,
+  await appendScanJobItem(client, scanJobId, {
+    resourceId: signal.resource_ids[0] ?? null,
     status: "failed",
-    result_summary: "Signal processing failed",
-    error_message: error instanceof Error ? error.message : "Unknown scan error",
+    summary: "Signal processing failed",
+    error: error instanceof Error ? error.message : "Unknown scan error",
   });
-
-  if (insertError) {
-    console.error("Failed to record failed scan item", insertError);
-  }
 }
 
 export async function runScan(client: ServiceClient = supabaseService()): Promise<{ scanJobId: string }> {
@@ -120,20 +172,25 @@ export async function runScan(client: ServiceClient = supabaseService()): Promis
     throw new Error(`Failed to create scan job: ${error.message}`);
   }
 
-  void processScanJob(scanJobId, client);
+  processScanJob(scanJobId, client).catch(async (scanError) => {
+    console.error("[scan] processScanJob crashed:", scanError);
+    try {
+      await setScanJobStatus(
+        client,
+        scanJobId,
+        "failed",
+        scanError instanceof Error ? scanError.message : "Unknown scan error",
+      );
+    } catch (statusError) {
+      console.error("[scan] failed to set failed status:", statusError);
+    }
+  });
 
   return { scanJobId };
 }
 
 export async function processScanJob(scanJobId: string, client: ServiceClient = supabaseService()) {
-  const { error: startError } = await client
-    .from("scan_jobs")
-    .update({ status: "in_progress", started_at: new Date().toISOString(), completed_at: null, error_message: null })
-    .eq("id", scanJobId);
-
-  if (startError) {
-    throw new Error(`Failed to start scan job: ${startError.message}`);
-  }
+  await setScanJobStatus(client, scanJobId, "in_progress");
 
   const [{ data: resources, error: resourcesError }, { data: startups, error: startupsError }] =
     await Promise.all([
@@ -141,101 +198,161 @@ export async function processScanJob(scanJobId: string, client: ServiceClient = 
       client.from("startups").select("*"),
     ]);
 
-  if (startupsError || resourcesError) {
-    const message =
-      startupsError?.message ?? resourcesError?.message ?? "Failed to load scan data";
-    await client
-      .from("scan_jobs")
-      .update({ status: "failed", completed_at: new Date().toISOString(), error_message: message })
-      .eq("id", scanJobId);
+  if (startupsError || resourcesError || !resources || !startups) {
+    const message = startupsError?.message ?? resourcesError?.message ?? "Failed to load scan data";
+    await setScanJobStatus(client, scanJobId, "failed", message);
     throw new Error(message);
   }
 
-  const aiAdapter = getAIAdapter();
   const startupMap = new Map(startups.map((startup) => [startup.id, startup]));
   const resourceMap = new Map(resources.map((resource) => [resource.id, resource]));
-  const shouldExtract = serverEnv.ENABLE_REAL_EXTRACTION === "true";
+  const activeResources = resources.filter((resource) => resource.status === "active");
+  const extractionAdapter = getExtractionAdapter();
 
-  if (shouldExtract) {
-    const extractionAdapter = getExtractionAdapter();
+  console.log(`[scan] job=${scanJobId} resources=${activeResources.length} startups=${startups.length}`);
+  console.log(
+    "[scan] resources:",
+    activeResources.map((resource) => ({
+      id: resource.id,
+      url: resource.url,
+      type: resource.type,
+      status: resource.status,
+      frequency: resource.scan_frequency,
+    })),
+  );
 
-    for (const resource of resources) {
-      if (resource.status !== "active") continue;
+  const extractedSignals: Tables<"signals">[] = [];
 
-      const weeklyMs = 7 * 24 * 60 * 60 * 1000;
-      const dueAt = resource.last_checked_at ? new Date(resource.last_checked_at).getTime() + weeklyMs : 0;
-      if (resource.scan_frequency === "weekly" && resource.last_checked_at && dueAt > Date.now()) {
+  for (const resource of activeResources) {
+    if (!isResourceDue(resource)) {
+      await appendScanJobItem(client, scanJobId, {
+        resourceId: resource.id,
+        status: "skipped",
+        summary: "Skipped resource (weekly schedule not due)",
+      });
+      continue;
+    }
+
+    try {
+      console.log(`[scan] extracting: ${resource.url}`);
+      const extracted = await extractionAdapter.extract(resource.url);
+
+      if (extracted.unsupported) {
+        await client
+          .from("resources")
+          .update({ last_checked_at: extracted.fetchedAt.toISOString() })
+          .eq("id", resource.id);
+
+        await appendScanJobItem(client, scanJobId, {
+          resourceId: resource.id,
+          status: "skipped",
+          summary: extracted.note ?? "Skipped unsupported source platform",
+        });
         continue;
       }
 
-      try {
-        const extracted = await extractionAdapter.extract(resource.url);
-        if (resource.last_content_hash && resource.last_content_hash === extracted.hash) {
-          await client
-            .from("resources")
-            .update({
-              last_checked_at: extracted.fetchedAt.toISOString(),
-            })
-            .eq("id", resource.id);
-          continue;
-        }
-
-        if (extracted.text) {
-          await client.from("signals").insert({
-            id: randomUUID(),
-            startup_ids: resource.startup_id ? [resource.startup_id] : [],
-            resource_ids: [resource.id],
-            source_urls: [resource.url],
-            raw_text: extracted.text,
-            extracted_summary: extracted.text.slice(0, 180),
-            relevance_score: 0,
-            content_hash: extracted.hash,
-            detected_at: extracted.fetchedAt.toISOString(),
-            status: "candidate",
-          });
-        }
-
+      if (!extracted.text) {
         await client
           .from("resources")
-          .update({
-            last_checked_at: extracted.fetchedAt.toISOString(),
-            last_content_hash: extracted.hash,
-          })
+          .update({ last_checked_at: extracted.fetchedAt.toISOString() })
           .eq("id", resource.id);
-      } catch (error) {
-        console.error("Extraction step failed for resource", { resourceId: resource.id, error });
+
+        await appendScanJobItem(client, scanJobId, {
+          resourceId: resource.id,
+          status: "failed",
+          summary: extracted.note ?? "Extraction returned no text",
+        });
+        continue;
       }
+
+      if (resource.last_content_hash && resource.last_content_hash === extracted.hash) {
+        await client
+          .from("resources")
+          .update({ last_checked_at: extracted.fetchedAt.toISOString() })
+          .eq("id", resource.id);
+
+        await appendScanJobItem(client, scanJobId, {
+          resourceId: resource.id,
+          status: "skipped",
+          summary: "No content change detected",
+        });
+        continue;
+      }
+
+      const signalPayload: TablesInsert<"signals"> = {
+        id: randomUUID(),
+        startup_ids: resource.startup_id ? [resource.startup_id] : [],
+        resource_ids: [resource.id],
+        source_urls: [resource.url],
+        raw_text: extracted.text,
+        extracted_summary: extracted.text.slice(0, 180),
+        relevance_score: 0,
+        content_hash: extracted.hash,
+        detected_at: extracted.fetchedAt.toISOString(),
+        status: "candidate",
+      };
+
+      const { data: insertedSignal, error: signalInsertError } = await client
+        .from("signals")
+        .insert(signalPayload)
+        .select("*")
+        .single();
+
+      if (signalInsertError || !insertedSignal) {
+        throw new Error(`Failed to insert signal: ${signalInsertError?.message ?? "Unknown insert error"}`);
+      }
+
+      extractedSignals.push(insertedSignal);
+
+      await client
+        .from("resources")
+        .update({
+          last_checked_at: extracted.fetchedAt.toISOString(),
+          last_content_hash: extracted.hash,
+        })
+        .eq("id", resource.id);
+
+      await appendScanJobItem(client, scanJobId, {
+        resourceId: resource.id,
+        status: "processed",
+        summary: "Detected content change and created candidate signal",
+      });
+    } catch (error) {
+      console.error("Extraction step failed for resource", { resourceId: resource.id, error });
+      await appendScanJobItem(client, scanJobId, {
+        resourceId: resource.id,
+        status: "failed",
+        summary: "Resource extraction failed",
+        error: error instanceof Error ? error.message : "Unknown extraction error",
+      });
     }
   }
 
-  const { data: signals, error: signalsError } = await client
-    .from("signals")
-    .select("*")
-    .eq("status", "candidate")
-    .order("detected_at", { ascending: false });
-
-  if (signalsError) {
-    await client
-      .from("scan_jobs")
-      .update({ status: "failed", completed_at: new Date().toISOString(), error_message: signalsError.message })
-      .eq("id", scanJobId);
-    throw new Error(signalsError.message);
+  console.log(`[scan] candidate signals extracted in this run: ${extractedSignals.length}`);
+  if (extractedSignals.length === 0) {
+    await setScanJobStatus(client, scanJobId, "completed");
+    return;
   }
 
-  for (const signal of signals) {
+  const aiAdapter = getAIAdapter();
+
+  for (const signal of extractedSignals) {
     try {
-      const hash = normalizeAndHash(signal.raw_text);
+      const hash = signal.content_hash ?? normalizeAndHash(signal.raw_text);
       const { data: recentSignals, error: recentSignalsError } = await client
         .from("signals")
         .select("id,startup_ids,content_hash,detected_at")
         .eq("content_hash", hash)
         .gte("detected_at", new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
 
-      if (recentSignalsError) {
-        throw new Error(`Failed to check signal dedup: ${recentSignalsError.message}`);
+      if (recentSignalsError || !recentSignals) {
+        throw new Error(`Failed to check signal dedup: ${recentSignalsError?.message ?? "Unknown dedup error"}`);
       }
 
-      const duplicate = recentSignals.some((candidate) => candidate.id !== signal.id && arraysEqual(candidate.startup_ids, signal.startup_ids));
+      const duplicate = recentSignals.some(
+        (candidate) => candidate.id !== signal.id && arraysEqual(candidate.startup_ids, signal.startup_ids),
+      );
+
       if (duplicate) {
         const { error: rpcError } = await callScanBundleRpc(client, {
           p_signal_id: signal.id,
@@ -250,7 +367,6 @@ export async function processScanJob(scanJobId: string, client: ServiceClient = 
         if (rpcError) {
           throw new Error(`Failed to persist duplicate outcome: ${rpcError.message}`);
         }
-
         continue;
       }
 
@@ -259,6 +375,11 @@ export async function processScanJob(scanJobId: string, client: ServiceClient = 
         .filter((startup): startup is Tables<"startups"> => Boolean(startup));
       const primaryStartup = linkedStartups[0] ?? null;
       const resource = resourceMap.get(signal.resource_ids[0] ?? "") ?? null;
+
+      console.log(
+        `[scan] classifying signal ${signal.id} for startup="${linkedStartups.map((startup) => startup.name).join(", ")}"`,
+      );
+
       const classification = await aiAdapter.classifySignal({
         startupName: linkedStartups.map((startup) => startup.name).join(", ") || "Unknown startup",
         sector: primaryStartup?.sector ?? null,
@@ -282,7 +403,6 @@ export async function processScanJob(scanJobId: string, client: ServiceClient = 
         if (rpcError) {
           throw new Error(`Failed to persist rejected outcome: ${rpcError.message}`);
         }
-
         continue;
       }
 
@@ -292,7 +412,10 @@ export async function processScanJob(scanJobId: string, client: ServiceClient = 
         source_reliability: getSourceReliability(resource),
         freshness_days: Math.max(
           0,
-          Math.floor((Date.now() - new Date(signal.detected_at ?? signal.created_at ?? new Date().toISOString()).getTime()) / 86_400_000),
+          Math.floor(
+            (Date.now() - new Date(signal.detected_at ?? signal.created_at ?? new Date().toISOString()).getTime()) /
+              86_400_000,
+          ),
         ),
         stage_relevance: getStageRelevance(primaryStartup?.stage ?? null),
         validation_status: "pending",
@@ -332,18 +455,11 @@ export async function processScanJob(scanJobId: string, client: ServiceClient = 
         throw new Error(`Failed to persist converted outcome: ${rpcError.message}`);
       }
     } catch (error) {
-      await recordFailedItem(client, scanJobId, signal, error);
+      await recordFailedSignalItem(client, scanJobId, signal, error);
     }
   }
 
-  const { error: completeError } = await client
-    .from("scan_jobs")
-    .update({ status: "completed", completed_at: new Date().toISOString() })
-    .eq("id", scanJobId);
-
-  if (completeError) {
-    throw new Error(`Failed to complete scan job: ${completeError.message}`);
-  }
+  await setScanJobStatus(client, scanJobId, "completed");
 }
 
 export async function getScanJobStatus(
@@ -352,7 +468,7 @@ export async function getScanJobStatus(
 ): Promise<ScanJobStatus | null> {
   const [{ data: job, error: jobError }, { data: items, error: itemsError }] = await Promise.all([
     client.from("scan_jobs").select("*").eq("id", jobId).maybeSingle(),
-    client.from("scan_job_items").select("status").eq("scan_job_id", jobId),
+    client.from("scan_job_items").select("id,status,result_summary").eq("scan_job_id", jobId).order("created_at", { ascending: true }),
   ]);
 
   if (jobError) {
@@ -363,8 +479,8 @@ export async function getScanJobStatus(
     return null;
   }
 
-  if (itemsError) {
-    throw new Error(`Failed to load scan job items: ${itemsError.message}`);
+  if (itemsError || !items) {
+    throw new Error(`Failed to load scan job items: ${itemsError?.message ?? "Unknown scan job items error"}`);
   }
 
   const counts = {
@@ -383,5 +499,10 @@ export async function getScanJobStatus(
     ...job,
     counts,
     total: items.length,
+    items: items.map((item) => ({
+      id: item.id,
+      status: item.status,
+      result_summary: item.result_summary,
+    })),
   };
 }

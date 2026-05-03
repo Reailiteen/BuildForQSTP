@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
-import Link from "next/link";
 
 import "@/lib/env";
 import "./globals.css";
 import { SonnerToaster } from "@/components/ui/sonner";
+import { AppShell } from "@/components/intel/app-shell";
 
 const geistSans = localFont({
   src: "./fonts/GeistVF.woff",
@@ -19,17 +19,9 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "QSTP Radar",
-  description: "Portfolio monitoring and amplification",
+  title: "QSTP Intel Ops",
+  description: "Enterprise news intelligence and validation operations",
 };
-
-const navItems = [
-  { href: "/dashboard", label: "Dashboard" },
-  { href: "/startups", label: "Startups" },
-  { href: "/review-cards", label: "Review Cards" },
-  { href: "/agents", label: "Agents" },
-  { href: "/content-studio", label: "Content Studio" },
-];
 
 export default function RootLayout({
   children,
@@ -39,26 +31,10 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} min-h-screen bg-background font-sans text-foreground antialiased`}
       >
-        <div className="grid min-h-screen md:grid-cols-[240px_1fr]">
-          <aside className="border-r bg-muted/30 p-4">
-            <p className="mb-4 text-sm font-semibold tracking-wide">QSTP Radar</p>
-            <nav className="flex flex-col gap-2">
-              {navItems.map((item) => (
-                <Link
-                  className="rounded-md px-3 py-2 text-sm hover:bg-accent"
-                  href={item.href}
-                  key={item.href}
-                >
-                  {item.label}
-                </Link>
-              ))}
-            </nav>
-          </aside>
-          <main className="p-6">
-            {children}
-            <SonnerToaster />
-          </main>
-        </div>
+        <AppShell>
+          {children}
+          <SonnerToaster />
+        </AppShell>
       </body>
     </html>
   );

@@ -1,13 +1,18 @@
 import { normalizeAndHash } from "@/lib/hash";
-import { supabaseService } from "@/lib/supabase";
+import { createClient } from "@supabase/supabase-js";
+import type { Database } from "@/lib/database.types";
+
+function supabaseService() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+  return createClient<Database>(url, key);
+}
 
 const IDS = {
   startups: [
     "11111111-1111-4111-8111-111111111111",
     "22222222-2222-4222-8222-222222222222",
     "33333333-3333-4333-8333-333333333333",
-    "44444444-4444-4444-8444-444444444444",
-    "55555555-5555-4555-8555-555555555555",
   ],
   resources: [
     "a1111111-1111-4111-8111-111111111111","a2222222-2222-4222-8222-222222222222","a3333333-3333-4333-8333-333333333333",
@@ -64,27 +69,65 @@ async function main() {
   await supabase.from("portfolio_updates").delete().in("id", [...IDS.updates]);
   await supabase.from("signals").delete().in("id", [...IDS.signals]);
   await supabase.from("resources").delete().in("id", [...IDS.resources]);
-  await supabase.from("startups").delete().in("id", [...IDS.startups]);
+  // Delete all startups (not just IDS.startups) so orphaned rows from prior seeds are cleaned up
+  await supabase.from("startups").delete().neq("id", "00000000-0000-0000-0000-000000000000");
 
   const startups = [
-    { id: IDS.startups[0], name: "MediPulse", sector: "HealthTech", stage: "Seed", assigned_owner_name: "Aisha", founder_name: "Noor", founder_phone: "+97450000001" },
-    { id: IDS.startups[1], name: "FinOrbit", sector: "FinTech", stage: "Series A", assigned_owner_name: "Khalid", founder_name: "Yousef", founder_phone: "+97450000002" },
-    { id: IDS.startups[2], name: "NexaMind", sector: "AI", stage: "Pre-Seed", assigned_owner_name: "Sara", founder_name: "Mona", founder_phone: "+97450000003" },
-    { id: IDS.startups[3], name: "GreenCurrent", sector: "ClimateTech", stage: "Seed", assigned_owner_name: "Omar", founder_name: "Layan", founder_phone: "+97450000004" },
-    { id: IDS.startups[4], name: "EduSpark", sector: "EdTech", stage: "Seed", assigned_owner_name: "Fatima", founder_name: "Hamad", founder_phone: "+97450000005" },
+    {
+      id: IDS.startups[0],
+      name: "KARTY",
+      description: "Qatar-based lifestyle finance app for spending, budgeting, cards, rewards, and money management.",
+      sector: "FinTech",
+      stage: "Seed",
+      assigned_owner_name: "Aisha",
+      founder_name: "KARTY Team",
+      founder_phone: "+97450000001",
+      website_url: "https://karty.qa/",
+      linkedin_url: "https://www.linkedin.com/company/kartyqa",
+      instagram_url: "https://www.instagram.com/karty.qa/",
+    },
+    {
+      id: IDS.startups[1],
+      name: "Qnar",
+      description: "AI-powered edutainment platform helping teachers create interactive educational games and learning activities.",
+      sector: "EdTech",
+      stage: "Seed",
+      assigned_owner_name: "Khalid",
+      founder_name: "Qnar Team",
+      founder_phone: "+97450000002",
+      website_url: "https://www.qnarweb.com/",
+      linkedin_url: "https://www.linkedin.com/company/qnarweb",
+      instagram_url: "https://www.instagram.com/qnar_web/",
+    },
+    {
+      id: IDS.startups[2],
+      name: "Naseh",
+      description: "Qatari legal-tech platform connecting users with certified lawyers for legal consultations and legal services.",
+      sector: "LegalTech",
+      stage: "Pre-Seed",
+      assigned_owner_name: "Sara",
+      founder_name: "Naseh Team",
+      founder_phone: "+97450000003",
+      website_url: "https://naseh.qa/",
+      linkedin_url: "https://www.linkedin.com/company/naseh/",
+      instagram_url: "https://www.instagram.com/naseh.qa/",
+    },
   ];
 
   const { error: startupError } = await supabase.from("startups").insert(startups);
   if (startupError) throw startupError;
 
-  const resourceRows = IDS.startups.flatMap((startupId, i) => {
-    const base = i * 3;
-    return [
-      { id: IDS.resources[base], startup_id: startupId, category: "startup_centered", type: "website", url: `https://startup${i + 1}.example.com` },
-      { id: IDS.resources[base + 1], startup_id: startupId, category: "startup_centered", type: "linkedin", url: `https://linkedin.com/company/startup${i + 1}` },
-      { id: IDS.resources[base + 2], startup_id: startupId, category: "startup_centered", type: "instagram", url: `https://instagram.com/startup${i + 1}` },
-    ];
-  });
+  const resourceRows = [
+    { id: IDS.resources[0], startup_id: IDS.startups[0], category: "startup_centered", type: "website", url: "https://karty.qa/" },
+    { id: IDS.resources[1], startup_id: IDS.startups[0], category: "startup_centered", type: "linkedin", url: "https://www.linkedin.com/company/kartyqa" },
+    { id: IDS.resources[2], startup_id: IDS.startups[0], category: "startup_centered", type: "instagram", url: "https://www.instagram.com/karty.qa/" },
+    { id: IDS.resources[3], startup_id: IDS.startups[1], category: "startup_centered", type: "website", url: "https://www.qnarweb.com/" },
+    { id: IDS.resources[4], startup_id: IDS.startups[1], category: "startup_centered", type: "linkedin", url: "https://www.linkedin.com/company/qnarweb" },
+    { id: IDS.resources[5], startup_id: IDS.startups[1], category: "startup_centered", type: "instagram", url: "https://www.instagram.com/qnar_web/" },
+    { id: IDS.resources[6], startup_id: IDS.startups[2], category: "startup_centered", type: "website", url: "https://naseh.qa/" },
+    { id: IDS.resources[7], startup_id: IDS.startups[2], category: "startup_centered", type: "linkedin", url: "https://www.linkedin.com/company/naseh/" },
+    { id: IDS.resources[8], startup_id: IDS.startups[2], category: "startup_centered", type: "instagram", url: "https://www.instagram.com/naseh.qa/" },
+  ];
   const { error: resourceError } = await supabase.from("resources").insert(resourceRows);
   if (resourceError) throw resourceError;
 
@@ -97,9 +140,9 @@ async function main() {
       id,
       startup_ids: [IDS.startups[i % IDS.startups.length]],
       resource_ids: [IDS.resources[i]],
-      source_urls: [`https://source${i + 1}.example.com/post`],
+      source_urls: [resourceRows[i].url],
       raw_text: rawText,
-      extracted_summary: `Summary ${i + 1}`,
+      extracted_summary: `Summary ${i + 1} for ${startups[i % startups.length]?.name}`,
       relevance_score: 0.6 + i * 0.03,
       content_hash: i < 6 ? normalizeAndHash(rawText) : null,
       status: i < 6 ? "converted_to_update" : "candidate",
@@ -115,12 +158,12 @@ async function main() {
       id,
       startup_ids: [IDS.startups[i % IDS.startups.length]],
       signal_ids: [IDS.signals[i]],
-      title: `${milestoneTypes[i]} update`,
-      summary: `Detected ${milestoneTypes[i]} event`,
+      title: `${startups[i % startups.length]?.name} ${milestoneTypes[i]} update`,
+      summary: `Detected ${milestoneTypes[i]} event for ${startups[i % startups.length]?.name}`,
       milestone_type: milestoneTypes[i],
       importance_score: 65 + i * 5,
       confidence: 0.8,
-      evidence: [`https://source${i + 1}.example.com/post`],
+      evidence: [resourceRows[i].url],
       validation_status: "pending",
       public_participation_status: "pending",
     };
@@ -168,8 +211,8 @@ async function main() {
     {
       id: IDS.reviewCards[1],
       card_type: "detected_update",
-      title: "Embargoed funding update",
-      startup_ids: [IDS.startups[4]],
+      title: "Embargoed Qnar update",
+      startup_ids: [IDS.startups[1]],
       portfolio_update_ids: [IDS.updates[4]],
       qstp_status: "ready_for_content",
       summary: "Ready for content once the embargo clears.",
@@ -177,8 +220,8 @@ async function main() {
     {
       id: IDS.reviewCards[2],
       card_type: "multi_startup_narrative",
-      title: "AI and climate traction across the portfolio",
-      startup_ids: [IDS.startups[2], IDS.startups[3]],
+      title: "FinTech and EdTech traction across the portfolio",
+      startup_ids: [IDS.startups[0], IDS.startups[1]],
       portfolio_update_ids: [IDS.updates[2], IDS.updates[3]],
       qstp_status: "ready_for_content",
       summary: "One startup can be featured publicly; the rejected one must be excluded.",
@@ -202,9 +245,9 @@ async function main() {
       review_card_id: IDS.reviewCards[2],
       channel: "linkedin",
       title: "Draft post",
-      body: "Draft content body focused only on NexaMind.",
-      included_startup_ids: [IDS.startups[2]],
-      excluded_startup_ids: [IDS.startups[3]],
+      body: "Draft content body focused only on KARTY.",
+      included_startup_ids: [IDS.startups[0]],
+      excluded_startup_ids: [IDS.startups[1]],
       status: "draft",
     },
     {
@@ -213,7 +256,7 @@ async function main() {
       channel: "instagram",
       title: "Published mock post",
       body: "Mock published content",
-      included_startup_ids: [IDS.startups[3]],
+      included_startup_ids: [IDS.startups[2]],
       excluded_startup_ids: [],
       status: "mock_published",
       published_at: new Date().toISOString(),

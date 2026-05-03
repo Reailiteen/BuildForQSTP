@@ -27,6 +27,10 @@ import type {
 } from "./types";
 
 const FIREWORKS_URL = "https://api.fireworks.ai/inference/v1/chat/completions";
+const FALLBACK_MODELS = [
+  "accounts/fireworks/models/llama-v3p1-70b-instruct",
+  "accounts/fireworks/models/deepseek-v3p1",
+] as const;
 
 const classifyFallback: ClassifiedSignal = {
   is_relevant: false,
@@ -92,34 +96,46 @@ export class FireworksAdapter implements AIAdapter {
   private async requestJson(prompt: string): Promise<string | null> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30_000);
+    const candidateModels = Array.from(
+      new Set([serverEnv.FIREWORKS_MODEL, ...FALLBACK_MODELS].filter((model) => Boolean(model))),
+    );
 
     try {
-      const response = await fetch(FIREWORKS_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${serverEnv.FIREWORKS_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: serverEnv.FIREWORKS_MODEL,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: "Return valid JSON only." },
-            { role: "user", content: prompt },
-          ],
-        }),
-        signal: controller.signal,
-      });
+      for (const model of candidateModels) {
+        const response = await fetch(FIREWORKS_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${serverEnv.FIREWORKS_API_KEY}`,
+          },
+          body: JSON.stringify({
+            model,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: "Return valid JSON only." },
+              { role: "user", content: prompt },
+            ],
+          }),
+          signal: controller.signal,
+        });
 
-      if (!response.ok) {
-        throw new Error(`Fireworks HTTP ${response.status}`);
+        if (!response.ok) {
+          if (response.status === 404) {
+            console.warn(`Fireworks model not found: ${model}. Trying next fallback model.`);
+            continue;
+          }
+          const body = await response.text();
+          throw new Error(`Fireworks HTTP ${response.status}: ${body.slice(0, 200)}`);
+        }
+
+        const data = (await response.json()) as {
+          choices?: Array<{ message?: { content?: string | null } }>;
+        };
+        return data.choices?.[0]?.message?.content ?? null;
       }
 
-      const data = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
-      };
-
-      return data.choices?.[0]?.message?.content ?? null;
+      console.error("All Fireworks models returned 404", { candidateModels });
+      return null;
     } catch (error) {
       console.error("Fireworks request failed", error);
       return null;
